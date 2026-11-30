@@ -726,3 +726,93 @@ def test_refund_metadata_is_typed_in_resources_and_webhooks(spec):
     event = construct_webhook_event(raw, f"t=100,v1={signature}", "secret", now=100)
     assert isinstance(event.object, Refund)
     assert event.object.metadata.root == {"ticketId": "SUPPORT-1"}
+
+
+def test_checkout_discounts_are_sent_as_typed_and_limited_to_one():
+    from vatly.models import CheckoutDiscount
+
+    base = {
+        "redirectUrlSuccess": "https://a.test/ok",
+        "redirectUrlCanceled": "https://a.test/no",
+        "products": [{"id": "one_off_product_a"}],
+    }
+    amount = {"value": "10.00", "currency": "EUR"}
+    sent = _sent_bodies(
+        lambda c: c.checkouts.create(
+            {**base, "discounts": [{"percentage": 12.5, "description": None, "unknown": 1}]}
+        ),
+        lambda c: c.checkouts.create(
+            CreateCheckoutRequest(
+                **base, discounts=[CheckoutDiscount(amount=amount, description="Black Friday")]
+            )
+        ),
+        lambda c: c.checkouts.create({**base, "discounts": [{"percentage": "12.125"}]}),
+        lambda c: c.checkouts.create({**base, "discounts": None}),
+    )
+    assert [body.get("discounts", "omitted") for body in sent] == [
+        [{"percentage": 12.5, "description": None}],
+        [{"amount": amount, "description": "Black Friday"}],
+        [{"percentage": "12.125"}],
+        None,
+    ]
+    with VatlyClient(KEY, transport=httpx.MockTransport(lambda r: pytest.fail())) as c:
+        for discounts in (
+            [{"percentage": 10}, {"percentage": 5}],
+            [{"amount": {"value": "10", "currency": "EUR"}}],
+            [{"amount": {"value": "10.00", "currency": "USD"}}],
+            [{"description": "x" * 256}],
+        ):
+            with pytest.raises(ValidationError):
+                c.checkouts.create({**base, "discounts": discounts})
+    errors = {"discounts.0.amount": ["The amount must be below the subtotal."]}
+    with VatlyClient(
+        KEY,
+        transport=httpx.MockTransport(
+            lambda r: httpx.Response(422, json={"message": "Invalid", "errors": errors})
+        ),
+    ) as c:
+        with pytest.raises(vatly.VatlyValidationError) as raised:
+            c.checkouts.create({**base, "discounts": [{"amount": amount}]})
+    assert raised.value.errors == errors
+
+
+def test_order_discounts_are_typed_and_missing_ones_read_as_none(spec):
+    from vatly.models import Order
+
+    order = example(spec["components"]["schemas"]["Order"], spec)
+    money = {"value": "8.26", "currency": "EUR"}
+    discounts = [
+        {
+            "id": "discount_a",
+            "description": "Black Friday",
+            "discountType": "percentage",
+            "percentage": "20.00",
+            "amount": money,
+        },
+        # Open list: unknown kinds parse, and older discounts have no id or type.
+        {
+            "id": None,
+            "description": None,
+            "discountType": "loyalty_credit",
+            "percentage": None,
+            "amount": money,
+        },
+    ]
+    order["lines"][0]["discounts"] = discounts
+    parsed = Order.model_validate({**order, "discounts": discounts})
+    for found in (parsed.discounts, parsed.lines[0].discounts):
+        assert [d.discount_type for d in found] == ["percentage", "loyalty_credit"]
+        assert found[0].id == "discount_a" and found[0].percentage == "20.00"
+        assert found[0].amount.root.value == "8.26" and found[1].id is None
+    assert parsed.model_dump(by_alias=True)["discounts"] == discounts
+
+    # Webhook events stored before discounts existed have none on the order or its lines.
+    legacy = {k: v for k, v in order.items() if k != "discounts"}
+    legacy["lines"] = [{k: v for k, v in ln.items() if k != "discounts"} for ln in order["lines"]]
+    payload = example(spec["components"]["schemas"]["WebhookDelivery"], spec)
+    payload.update(eventName="order.paid", entityType="order", entityId=order["id"], object=legacy)
+    raw = json.dumps(payload).encode()
+    signature = compute_signature_v1(raw, "secret", 100)
+    event = construct_webhook_event(raw, f"t=100,v1={signature}", "secret", now=100)
+    assert isinstance(event.object, Order)
+    assert event.object.discounts == [] and event.object.lines[0].discounts == []
