@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.0a5 — 2026-11-30
+
 - Sync `openapi.yaml` with the production specification (discounts).
 - `CreateCheckoutRequest.discounts` takes an optional list of `CheckoutDiscount`, at
   most one for now: a `percentage` or a fixed EUR `amount`, plus an optional
