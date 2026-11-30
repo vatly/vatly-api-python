@@ -548,79 +548,6 @@ class CheckoutProduct(VatlyModel):
     ] = None
 
 
-class CreateCheckoutRequest(VatlyModel):
-    """
-    Request body for creating a new checkout
-    """
-
-    model_config = ConfigDict(
-        extra="allow",
-        populate_by_name=True,
-    )
-    redirect_url_success: Annotated[
-        str,
-        Field(
-            alias="redirectUrlSuccess",
-            description="URL to redirect customers after successful payment.\n\nYou may include the literal `{CHECKOUT_ID}` placeholder anywhere in the\nURL (e.g. `https://example.com/return?checkout_id={CHECKOUT_ID}`). Vatly\nsubstitutes it with this checkout's id at creation time, so the host can\nlearn the checkout id on the redirect back without any server-side token\nstore. Only `{CHECKOUT_ID}` is supported.\n",
-            examples=["https://example.com/return?checkout_id={CHECKOUT_ID}"],
-        ),
-    ]
-    redirect_url_canceled: Annotated[
-        str,
-        Field(
-            alias="redirectUrlCanceled",
-            description="URL to redirect customers if they cancel the checkout.\n\nSupports the same `{CHECKOUT_ID}` placeholder as `redirectUrlSuccess`.\n",
-            examples=["https://example.com/canceled?checkout_id={CHECKOUT_ID}"],
-        ),
-    ]
-    customer_id: Annotated[
-        str | None,
-        Field(
-            alias="customerId",
-            description="Existing customer ID to associate with this checkout.\nIf provided, the customer's email will be pre-filled.\nMust match the testmode of the API token.\n",
-            examples=["customer_7kBmRtPvXw2NjLhYcZaE"],
-            json_schema_extra={"x-vatly-nullable": True},
-        ),
-    ] = None
-    billing_address: Annotated[
-        BillingAddress | None,
-        Field(
-            alias="billingAddress",
-            description="Optional editable prefill for the billing address fields on the hosted\ncheckout. When `country` is supplied, it takes precedence over the\nshopper's IP address for determining their country. A supplied `taxId`\nis only a prefill; it is not registered until the buyer submits the\ncheckout.\n",
-        ),
-    ] = None
-    metadata: Annotated[
-        Metadata | None,
-        Field(
-            json_schema_extra={
-                "x-vatly-nullable": True,
-                "x-vatly-request-metadata": True,
-            }
-        ),
-    ] = None
-    locale: Annotated[
-        str | None,
-        Field(
-            description="Language to present the hosted checkout in, including its validation and\nerror messages. Set this when you already know the customer's language —\nit is a better signal than their browser's.\n\nSend a bare language code (`de`), a BCP 47 tag (`de-AT`), or a POSIX /\nISO 15897 locale (`de_DE`) — whichever your stack already stores. All\nthree are folded to the language, so `de`, `de-AT` and `de_DE` are the\nsame request. There are no region-specific variants: an Austrian and a\nGerman customer are both served `de`.\n\nThe language also carries through to the payment provider's own hosted\npage, in whatever format that provider expects.\n\nSupported languages: `en`, `de`, `fr`, `nl`, `es`, `it`, `pt`, `pl`,\n`cs`, `ca`, `da`, `el`, `fi`, `hu`, `is`, `lt`, `lv`, `nb`, `sk`, `sl`,\n`sv`, `tr`. Norwegian is served as `nb`; `no` and `nn` fold to it.\nAnything else is a `422` naming the supported set.\n\nOmit it (or send `null`) to detect the language from the shopper's\n`Accept-Language` header, falling back to English. A shopper can always\noverride your choice with the checkout's own language switcher.\n\nThe response echoes back the folded language, not the string you sent.\n",
-            examples=["de"],
-            json_schema_extra={"x-vatly-nullable": True},
-        ),
-    ] = None
-    products: Annotated[
-        Sequence[CheckoutProduct],
-        Field(
-            description="Products to include in this checkout",
-            examples=[
-                [
-                    {"id": "one_off_product_Vr8kQdFhSrG4Y3DnfsdqH", "quantity": 1},
-                    {"id": "subscription_plan_Rk5pQrSvWm8NjLhYbUcP", "trialDays": 14},
-                ]
-            ],
-            min_length=1,
-        ),
-    ]
-
-
 class Links1(VatlyModel):
     """
     HATEOAS links to related resources
@@ -1620,6 +1547,40 @@ class Mandate(VatlyModel):
     ] = None
 
 
+class CheckoutDiscount(VatlyModel):
+    """
+    A discount: a `percentage` or a fixed `amount`, not both.
+
+    """
+
+    model_config = ConfigDict(
+        extra="allow",
+        populate_by_name=True,
+    )
+    description: Annotated[
+        str | None,
+        Field(
+            description="Label shown on the checkout and the invoice.",
+            examples=["Black Friday"],
+            json_schema_extra={"x-vatly-nullable": True},
+            max_length=255,
+        ),
+    ] = None
+    percentage: Annotated[
+        float | str | None,
+        Field(
+            description="Percentage to take off, above 0 and below 100, with at most three\ndecimals.\n",
+            examples=[20],
+        ),
+    ] = None
+    amount: Annotated[
+        EurMoney | None,
+        Field(
+            description="Fixed amount to take off, in EUR, on the same basis as the products'\nprices: excluding taxes on tax-exclusive products, including them on\ntax-inclusive ones. €10.00 off a €121.00 price including taxes charges\n€111.00. It must be below the subtotal of the products it discounts,\non that same basis, counting a subscription on trial at its first\npayment. When the customer pays in another currency, it is converted\nat checkout.\n\nThe order always reports a discount's `amount` excluding taxes, like\n`subtotal`: the €10.00 above reads 8.26 at a 21% tax rate.\n"
+        ),
+    ] = None
+
+
 class UpdateCustomerRequest(VatlyModel):
     """
     Request body for updating a customer's identity fields. Only `name` and
@@ -1849,6 +1810,54 @@ class TaxSummaryItem(VatlyModel):
     )
     tax_rate: Annotated[TaxSummaryRate, Field(alias="taxRate")]
     amount: Annotated[Money, Field(description="Tax amount for this rate")]
+
+
+class Discount(VatlyModel):
+    """
+    A discount applied to an order. Amounts exclude taxes; the line's `taxes`
+    already reflect the discount.
+
+    """
+
+    model_config = ConfigDict(
+        extra="allow",
+        populate_by_name=True,
+    )
+    id: Annotated[
+        str | None,
+        Field(
+            description="Identifies this discount on this order. Every line's share of a\ndiscount and the order's entry for it carry the same id. It names one\napplication, not a reusable coupon: every order, and every subscription\nrenewal, gets new ids. `null` only on discounts applied before ids were\nintroduced.\n",
+            examples=["discount_KKYYk6SohKNdSqKyHAzZJ2"],
+        ),
+    ] = None
+    description: Annotated[
+        str | None,
+        Field(
+            description="The label sent with the discount, if any.",
+            examples=["Black Friday"],
+        ),
+    ] = None
+    discount_type: Annotated[
+        str | None,
+        Field(
+            alias="discountType",
+            description="How the discount is defined: `percentage` or `fixed_amount`. More\nvalues may be added; treat an unknown value as a discount of an\nunknown kind. `null` only on discounts applied before it was recorded.\n",
+            examples=["percentage"],
+        ),
+    ] = None
+    percentage: Annotated[
+        str | None,
+        Field(
+            description="The percentage taken off, as a decimal string, for a `percentage`\ndiscount. `null` for a `fixed_amount` discount.\n",
+            examples=["20.00"],
+        ),
+    ] = None
+    amount: Annotated[
+        Money,
+        Field(
+            description="The amount taken off, excluding taxes, also when the products' prices\ninclude them: €10.00 off a €121.00 price at a 21% tax rate reads 8.26.\n"
+        ),
+    ]
 
 
 class RefundItem(VatlyModel):
@@ -2237,6 +2246,88 @@ class CreateSubscriptionBillingUpdateLinkResponse(VatlyModel):
     type: Annotated[Literal["text/html"], Field(examples=["text/html"])]
 
 
+class CreateCheckoutRequest(VatlyModel):
+    """
+    Request body for creating a new checkout
+    """
+
+    model_config = ConfigDict(
+        extra="allow",
+        populate_by_name=True,
+    )
+    redirect_url_success: Annotated[
+        str,
+        Field(
+            alias="redirectUrlSuccess",
+            description="URL to redirect customers after successful payment.\n\nYou may include the literal `{CHECKOUT_ID}` placeholder anywhere in the\nURL (e.g. `https://example.com/return?checkout_id={CHECKOUT_ID}`). Vatly\nsubstitutes it with this checkout's id at creation time, so the host can\nlearn the checkout id on the redirect back without any server-side token\nstore. Only `{CHECKOUT_ID}` is supported.\n",
+            examples=["https://example.com/return?checkout_id={CHECKOUT_ID}"],
+        ),
+    ]
+    redirect_url_canceled: Annotated[
+        str,
+        Field(
+            alias="redirectUrlCanceled",
+            description="URL to redirect customers if they cancel the checkout.\n\nSupports the same `{CHECKOUT_ID}` placeholder as `redirectUrlSuccess`.\n",
+            examples=["https://example.com/canceled?checkout_id={CHECKOUT_ID}"],
+        ),
+    ]
+    customer_id: Annotated[
+        str | None,
+        Field(
+            alias="customerId",
+            description="Existing customer ID to associate with this checkout.\nIf provided, the customer's email will be pre-filled.\nMust match the testmode of the API token.\n",
+            examples=["customer_7kBmRtPvXw2NjLhYcZaE"],
+            json_schema_extra={"x-vatly-nullable": True},
+        ),
+    ] = None
+    billing_address: Annotated[
+        BillingAddress | None,
+        Field(
+            alias="billingAddress",
+            description="Optional editable prefill for the billing address fields on the hosted\ncheckout. When `country` is supplied, it takes precedence over the\nshopper's IP address for determining their country. A supplied `taxId`\nis only a prefill; it is not registered until the buyer submits the\ncheckout.\n",
+        ),
+    ] = None
+    metadata: Annotated[
+        Metadata | None,
+        Field(
+            json_schema_extra={
+                "x-vatly-nullable": True,
+                "x-vatly-request-metadata": True,
+            }
+        ),
+    ] = None
+    locale: Annotated[
+        str | None,
+        Field(
+            description="Language to present the hosted checkout in, including its validation and\nerror messages. Set this when you already know the customer's language —\nit is a better signal than their browser's.\n\nSend a bare language code (`de`), a BCP 47 tag (`de-AT`), or a POSIX /\nISO 15897 locale (`de_DE`) — whichever your stack already stores. All\nthree are folded to the language, so `de`, `de-AT` and `de_DE` are the\nsame request. There are no region-specific variants: an Austrian and a\nGerman customer are both served `de`.\n\nThe language also carries through to the payment provider's own hosted\npage, in whatever format that provider expects.\n\nSupported languages: `en`, `de`, `fr`, `nl`, `es`, `it`, `pt`, `pl`,\n`cs`, `ca`, `da`, `el`, `fi`, `hu`, `is`, `lt`, `lv`, `nb`, `sk`, `sl`,\n`sv`, `tr`. Norwegian is served as `nb`; `no` and `nn` fold to it.\nAnything else is a `422` naming the supported set.\n\nOmit it (or send `null`) to detect the language from the shopper's\n`Accept-Language` header, falling back to English. A shopper can always\noverride your choice with the checkout's own language switcher.\n\nThe response echoes back the folded language, not the string you sent.\n",
+            examples=["de"],
+            json_schema_extra={"x-vatly-nullable": True},
+        ),
+    ] = None
+    products: Annotated[
+        Sequence[CheckoutProduct],
+        Field(
+            description="Products to include in this checkout",
+            examples=[
+                [
+                    {"id": "one_off_product_Vr8kQdFhSrG4Y3DnfsdqH", "quantity": 1},
+                    {"id": "subscription_plan_Rk5pQrSvWm8NjLhYbUcP", "trialDays": 14},
+                ]
+            ],
+            min_length=1,
+        ),
+    ]
+    discounts: Annotated[
+        Sequence[CheckoutDiscount] | None,
+        Field(
+            description="Discounts on the whole checkout, spread over the discountable lines in\nproportion to each line's subtotal. At most one entry for now; a second returns a `422`.\nEntries will apply in array order, each on what the earlier ones left.\n\nThe discount reduces the first payment of each product only; renewals\nare charged the full price. For a subscription on trial, that is its\nfirst payment after the trial, which stays discounted if its plan or\nquantity changes during the trial. A percentage applies to every\nproduct's first payment. A fixed amount is split over the same first\npayments in proportion to their prices, as a percentage of the same\nsize would be, keeping at least the smallest unit payable today. On\ntax-inclusive prices a fixed amount includes taxes, on today's lines\nand on the first payment after a trial alike.\n\nThe resulting order and its lines list the discount under `discounts`.\n",
+            examples=[[{"description": "Black Friday", "percentage": 20}]],
+            json_schema_extra={"x-vatly-nullable": True},
+            max_length=1,
+        ),
+    ] = None
+
+
 class OrderLine(VatlyModel):
     """
     A line item in an order. `productType`/`productId` retain their existing meaning:
@@ -2270,17 +2361,27 @@ class OrderLine(VatlyModel):
     ]
     quantity: Annotated[int, Field(description="Number of units", examples=[1], ge=1)]
     base_price: Annotated[
-        Money, Field(alias="basePrice", description="Price per unit before taxes")
+        Money,
+        Field(
+            alias="basePrice",
+            description="Price per unit before discounts, on the product's tax basis: excluding taxes for tax-exclusive products, including them for tax-inclusive products",
+        ),
     ]
     total: Annotated[
         Money,
-        Field(description="Total price including taxes (basePrice * quantity + taxes)"),
+        Field(description="Total price including taxes, after discounts (subtotal + taxes)"),
     ]
-    subtotal: Annotated[Money, Field(description="Subtotal before taxes (basePrice * quantity)")]
+    subtotal: Annotated[Money, Field(description="Subtotal excluding taxes, after discounts")]
     taxes: Annotated[
         Sequence[TaxSummaryItem],
         Field(description="Tax breakdown by rate for this line"),
     ]
+    discounts: Annotated[
+        Sequence[Discount],
+        Field(
+            description="This line's share of each discount, in the order they apply. Empty when\nthe line has no discount. `subtotal`, `taxes` and `total` are already\nnet of these discounts.\n"
+        ),
+    ] = []
     product_type: Annotated[
         Literal[
             "one_off_product",
@@ -2823,6 +2924,12 @@ class Order(VatlyModel):
         BillingDetails,
         Field(alias="customerDetails", description="Customer billing details (buyer)"),
     ]
+    discounts: Annotated[
+        Sequence[Discount],
+        Field(
+            description="Every discount on the order, each listed once with the amount it takes\noff all lines added up, in the order it first appears on the lines.\nEmpty when the order has no discount. Match an entry to its share on\neach line by `id`.\n"
+        ),
+    ] = []
     links: Annotated[Links4, Field(description="HATEOAS links to related resources")]
 
 

@@ -99,6 +99,11 @@ def generate(out: Path) -> None:
     # Keep the response product type open so catalogue values added before the
     # next spec sync still parse; request enums stay constrained.
     schemas["OneOffProduct"]["properties"]["productType"].pop("enum", None)
+    # Webhook events keep the payload stored when they fired, so orders and lines
+    # from before discounts were introduced have no `discounts`: read that as none.
+    for name in ("Order", "OrderLine"):
+        schemas[name]["required"].remove("discounts")
+        schemas[name]["properties"]["discounts"]["default"] = []
 
     # Mark request-body fields so the base model sends only spec-defined fields,
     # sends null only where the spec allows it, and validates request metadata.
@@ -176,6 +181,11 @@ def generate(out: Path) -> None:
             "x-vatly-request-metadata",
         ],
         check=True,
+    )
+    # The codegen makes optional fields nullable; the API never sends a null `discounts`.
+    models_file = out / "models.py"
+    models_file.write_text(
+        models_file.read_text().replace("Sequence[Discount] | None,", "Sequence[Discount],")
     )
     groups = {}
     for operation in operations:

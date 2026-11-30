@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Sync `openapi.yaml` with the production specification (discounts).
+- `CreateCheckoutRequest.discounts` takes an optional list of `CheckoutDiscount`, at
+  most one for now: a `percentage` or a fixed EUR `amount`, plus an optional
+  `description`. A fixed amount follows the products' tax basis. Validation errors
+  from Vatly are keyed `discounts.0.*`.
+- Add `Order.discounts` and `OrderLine.discounts`, lists of `Discount` with `id`,
+  `description`, `discount_type`, `percentage` and `amount` (always excluding taxes),
+  on order resources and in order webhooks. `discount_type` is an open string:
+  values other than `percentage` and `fixed_amount` parse. Orders and lines without
+  `discounts`, such as webhook events stored before discounts existed, read as `[]`.
+- `OrderLine` field descriptions now say `subtotal`, `taxes` and `total` are net of
+  discounts, and `base_price` is on the product's tax basis.
+
 - The `User-Agent` is now a chain of `vendor/package/version` tokens, starting with
   `vatly/vatly-api-python/<version> Python/<version> httpx/<version>` instead of
   `vatly-api-python/<version>`, matching the other Vatly SDKs.
