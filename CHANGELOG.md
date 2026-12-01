@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Sync `openapi.yaml` with the production specification: `DELETE /subscriptions/{subscriptionId}` documents a repeated cancel as a `204` no-op, and its `422` as a validation error. The generated models are unchanged.
+
 ## 0.1.0a5 — 2026-11-30
 
 - Sync `openapi.yaml` with the production specification (discounts).
