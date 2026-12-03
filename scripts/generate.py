@@ -96,9 +96,59 @@ def generate(out: Path) -> None:
         variant["properties"]["value"].update(branch["properties"]["value"])
         variants.append(variant)
     schemas["Money"] = {"description": money["description"], "oneOf": variants}
-    # Keep the response product type open so catalogue values added before the
-    # next spec sync still parse; request enums stay constrained.
-    schemas["OneOffProduct"]["properties"]["productType"].pop("enum", None)
+
+    # Response enums stay open: a value the API adds before the next spec sync
+    # parses as a plain `str` instead of failing the whole response. Request
+    # enums, and schemas shared with requests, stay constrained. WebhookDelivery
+    # keeps its closed event names: construct_event() accepts only known events,
+    # and construct_webhook_event() routes unknown ones to UnsupportedWebhookEvent.
+    def reachable(node: object, found: set[str]) -> set[str]:
+        if isinstance(node, dict):
+            ref = node.get("$ref")
+            if isinstance(ref, str) and ref.startswith("#/components/schemas/"):
+                name = ref.split("/")[-1]
+                if name not in found:
+                    found.add(name)
+                    reachable(spec["components"]["schemas"][name], found)
+            for value in node.values():
+                reachable(value, found)
+        elif isinstance(node, list):
+            for value in node:
+                reachable(value, found)
+        return found
+
+    request_schemas: set[str] = set()
+    response_schemas: set[str] = set()
+    for item in spec["paths"].values():
+        for op in item.values():
+            if isinstance(op, dict) and "responses" in op:
+                reachable([op.get("requestBody"), op.get("parameters")], request_schemas)
+                reachable(op["responses"], response_schemas)
+    reachable(spec["components"].get("responses"), response_schemas)
+
+    def open_enums(schema: dict) -> None:
+        for key, prop in list(schema.get("properties", {}).items()):
+            if "enum" in prop and len(prop["enum"]) > 1:
+                known = [value for value in prop.pop("enum") if value is not None]
+                kinds = prop.pop("type", "string")
+                variants: list[dict] = [{"type": "string", "enum": known}, {"type": "string"}]
+                if isinstance(kinds, list) and "null" in kinds:
+                    variants.append({"type": "null"})
+                schema["properties"][key] = {**prop, "anyOf": variants}
+            else:
+                open_enums(prop)
+        if isinstance(schema.get("items"), dict):
+            open_enums(schema["items"])
+
+    for name in sorted(response_schemas - request_schemas - {"WebhookDelivery"}):
+        open_enums(schemas[name])
+    # A listed webhook event of a type added later may carry a resource this SDK
+    # has no model for: keep that object as a plain mapping.
+    event_object = schemas["WebhookEvent"]["properties"]["object"]
+    schemas["WebhookEvent"]["properties"]["object"] = {
+        "description": event_object.pop("description"),
+        "anyOf": [event_object, {"type": "object", "additionalProperties": True}],
+    }
     # Webhook events keep the payload stored when they fired, so orders and lines
     # from before discounts were introduced have no `discounts`: read that as none.
     for name in ("Order", "OrderLine"):
@@ -184,9 +234,24 @@ def generate(out: Path) -> None:
     )
     # The codegen makes optional fields nullable; the API never sends a null `discounts`.
     models_file = out / "models.py"
-    models_file.write_text(
-        models_file.read_text().replace("Sequence[Discount] | None,", "Sequence[Discount],")
+    models = models_file.read_text().replace("Sequence[Discount] | None,", "Sequence[Discount],")
+    # Pick WebhookEvent.object's model by its `resource`, as the spec's discriminator
+    # says; a resource without a model stays a mapping instead of failing the event.
+    mapping = event_object["discriminator"]["mapping"]
+    tagged = [f'Annotated[{ref.split("/")[-1]}, Tag("{tag}")]' for tag, ref in mapping.items()]
+    models, count = re.subn(
+        r"object: Annotated\[\s*Order[^\[\]]*\|\s*Mapping\[str, Any\],",
+        "object: Annotated["
+        + " | ".join(tagged + ['Annotated[Mapping[str, Any], Tag("")]'])
+        + f", Discriminator(resource_tag({', '.join(map(repr, mapping))})),",
+        models,
     )
+    assert count == 1, "WebhookEvent.object not found"
+    models = models.replace(
+        "from vatly._model import VatlyModel",
+        "from pydantic import Discriminator, Tag\nfrom vatly._model import VatlyModel, resource_tag",
+    )
+    models_file.write_text(models)
     groups = {}
     for operation in operations:
         group = operation[0].split("/")[1]

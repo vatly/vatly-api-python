@@ -233,7 +233,9 @@ class _Transport:
             or error.status >= 500
             or (error.status == 409 and error.details.get("idempotency_outcome") == "in_progress")
         )
-        if not retryable or attempt >= max_retries or not can_retry:
+        # Vatly answers this 503 before processing anything, so even an unkeyed write retries.
+        unprocessed = error.status == 503 and error.code == "service_unavailable"
+        if not (retryable or unprocessed) or attempt >= max_retries or not can_retry:
             raise error
         if error.retry_after is not None:
             return error.retry_after

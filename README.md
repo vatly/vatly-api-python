@@ -73,6 +73,8 @@ Set `RequestOptions(idempotency_key="your-operation-id")` to reuse a business-op
 across separate SDK calls. Set `idempotency_key_generator=None` to disable auto-keys.
 GETs and keyed mutations retry 429, 5xx, timeouts and connection errors with exponential
 backoff (250ms to 8s plus jitter), honoring numeric or HTTP-date `Retry-After`.
+A `503` with `code: service_unavailable` is answered before Vatly processes the request,
+so it is retried for every request, unkeyed mutations included, with the same key.
 Keyed 409 retries **only** `details.idempotency_outcome == "in_progress"`.
 Never blindly retry an `unknown` idempotency outcome: read/reconcile the resource first.
 Unkeyed mutations do not retry. Redirects are not followed.
@@ -98,7 +100,8 @@ replaces the whole chain.
 ## Errors
 
 All API/transport errors extend `VatlyError`, with `status`, `body`, `url`, `method`,
-`details`, `errors` and `retry_after`. Network errors retain the httpx exception as `__cause__`.
+`details`, `errors`, `code` and `retry_after`. `code` is Vatly's machine-readable error
+code, such as `service_unavailable`, or `None`; new values may appear. Network errors retain the httpx exception as `__cause__`.
 
 | Status | Error |
 | --- | --- |
@@ -108,6 +111,7 @@ All API/transport errors extend `VatlyError`, with `status`, `body`, `url`, `met
 | 409 | `VatlyConflictError` |
 | 422 | `VatlyValidationError` |
 | 429 | `VatlyRateLimitError` |
+| 503 | `VatlyServiceUnavailableError` (a `VatlyApiError`) |
 | Other / invalid response | `VatlyApiError` |
 | Network / timeout | `VatlyConnectionError` / `VatlyTimeoutError` |
 

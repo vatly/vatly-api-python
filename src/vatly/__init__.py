@@ -14,6 +14,7 @@ from .errors import (
     VatlyInvalidSignatureError,
     VatlyNotFoundError,
     VatlyRateLimitError,
+    VatlyServiceUnavailableError,
     VatlyTimeoutError,
     VatlyValidationError,
 )
@@ -35,6 +36,7 @@ __all__ = [
     "VatlyNotFoundError",
     "VatlyPaginationError",
     "VatlyRateLimitError",
+    "VatlyServiceUnavailableError",
     "VatlyTimeoutError",
     "VatlyValidationError",
     "__version__",

@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from typing import Any
 
 from pydantic import BaseModel, RootModel, model_validator
@@ -31,6 +32,18 @@ class VatlyModel(BaseModel):
                 if not isinstance(item, str) or len(item) > 500:
                     raise ValueError("metadata values must be strings of at most 500 characters")
         return self
+
+
+def resource_tag(*known: str) -> Callable[[Any], str]:
+    """Union tag from a payload's `resource`: `""` for one without a model."""
+
+    def tag(value: Any) -> str:
+        resource = (
+            value.get("resource") if isinstance(value, dict) else getattr(value, "resource", None)
+        )
+        return resource if resource in known else ""
+
+    return tag
 
 
 def to_wire(value: Any) -> Any:

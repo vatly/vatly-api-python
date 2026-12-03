@@ -276,7 +276,8 @@ def test_order_line_related_subscription_is_typed_and_nullable(spec):
         (409, vatly.VatlyConflictError),
         (422, vatly.VatlyValidationError),
         (429, vatly.VatlyRateLimitError),
-        (503, vatly.VatlyApiError),
+        (500, vatly.VatlyApiError),
+        (503, vatly.VatlyServiceUnavailableError),
     ],
 )
 def test_errors(status, error):
@@ -290,6 +291,7 @@ def test_errors(status, error):
                     "message": "denied",
                     "errors": {"email": ["bad"]},
                     "details": {"reason": "test"},
+                    "code": "service_unavailable",
                 },
                 headers={"Retry-After": "4"},
             )
@@ -301,22 +303,26 @@ def test_errors(status, error):
     assert caught.value.errors == {"email": ["bad"]}
     assert caught.value.retry_after == 4
     assert caught.value.details == {"reason": "test"}
+    assert caught.value.code == "service_unavailable"
 
 
 @pytest.mark.parametrize(
-    "status,outcome,keyed,attempts",
+    "status,outcome,keyed,attempts,code",
     [
-        (503, None, True, 3),
-        (429, None, True, 3),
-        (409, "in_progress", True, 3),
-        (409, "unknown", True, 1),
-        (409, "conflict", True, 1),
-        (503, None, False, 1),
-        (422, None, True, 1),
+        (503, None, True, 3, None),
+        (429, None, True, 3, None),
+        (409, "in_progress", True, 3, None),
+        (409, "unknown", True, 1, None),
+        (409, "conflict", True, 1, None),
+        (503, None, False, 1, None),
+        (500, None, False, 1, "service_unavailable"),
+        # Answered before processing: safe to retry even without an idempotency key.
+        (503, None, False, 3, "service_unavailable"),
+        (422, None, True, 1, None),
     ],
 )
 @pytest.mark.parametrize("asynchronous", [False, True])
-def test_retry_safety(monkeypatch, status, outcome, keyed, attempts, asynchronous):
+def test_retry_safety(monkeypatch, status, outcome, keyed, attempts, code, asynchronous):
     monkeypatch.setattr("vatly._transport.time.sleep", lambda t: None)
 
     async def no_sleep(t):
@@ -328,7 +334,9 @@ def test_retry_safety(monkeypatch, status, outcome, keyed, attempts, asynchronou
     def handler(r):
         seen.append(r)
         return httpx.Response(
-            status, json={"details": {"idempotency_outcome": outcome}}, headers={"Retry-After": "0"}
+            status,
+            json={"code": code, "details": {"idempotency_outcome": outcome}},
+            headers={"Retry-After": "0"},
         )
 
     kwargs = {
@@ -816,3 +824,73 @@ def test_order_discounts_are_typed_and_missing_ones_read_as_none(spec):
     event = construct_webhook_event(raw, f"t=100,v1={signature}", "secret", now=100)
     assert isinstance(event.object, Order)
     assert event.object.discounts == [] and event.object.lines[0].discounts == []
+
+
+def test_responses_ignore_unknown_fields_and_enum_values(spec):
+    from vatly.models import Order
+
+    refund = example(spec["components"]["schemas"]["Refund"], spec)
+    line = refund["lines"][0]
+    refund.update(status="reversed", futureField={"a": 1})
+    refund["lines"][0] = {
+        **line,
+        "originalOrderLineId": "order_item_a",
+        "productType": "gift_card",
+        "productId": "gift_card_a",
+        "futureLineField": True,
+    }
+    legacy_line = {**line, "originalOrderLineId": "order_item_b", "productType": "one_off_product"}
+    refund["lines"].append(legacy_line)
+    with VatlyClient(
+        KEY, transport=httpx.MockTransport(lambda r: httpx.Response(200, json=refund))
+    ) as c:
+        parsed = c.refunds.get(refund["id"])
+    assert parsed.status == "reversed"
+    assert parsed.model_extra == {"futureField": {"a": 1}}
+    new, old = parsed.lines
+    assert (new.original_order_line_id, new.product_type, new.product_id) == (
+        "order_item_a",
+        "gift_card",
+        "gift_card_a",
+    )
+    assert (old.original_order_line_id, old.product_type, old.product_id) == (
+        "order_item_b",
+        "one_off_product",
+        None,
+    )
+
+    # Webhook events: an unknown event or resource keeps its object as a mapping, while
+    # a known resource still parses into its model, unknown enum values included.
+    order = {**example(spec["components"]["schemas"]["Order"], spec), "status": "on_hold"}
+    event = example(spec["components"]["schemas"]["WebhookEvent"], spec)
+    responses = [
+        {**event, "eventName": "invoice.created", "object": {"resource": "invoice", "id": "inv_a"}},
+        {**event, "eventName": "order.on_hold", "object": order},
+        {**event, "eventName": "refund.completed", "object": {**order, "resource": "refund"}},
+    ]
+    transport = httpx.MockTransport(lambda r: httpx.Response(200, json=responses.pop(0)))
+    with VatlyClient(KEY, transport=transport) as c:
+        unknown = c.webhook_events.get("webhook_event_a")
+        known = c.webhook_events.get("webhook_event_b")
+        # A known resource that does not match its model still fails loudly.
+        with pytest.raises(vatly.VatlyApiError, match="Invalid Vatly response"):
+            c.webhook_events.get("webhook_event_c")
+    assert unknown.event_name == "invoice.created"
+    assert unknown.object == {"resource": "invoice", "id": "inv_a"}
+    assert isinstance(known.object, Order) and known.object.status == "on_hold"
+    assert known.event_name == "order.on_hold"
+
+
+def test_request_enums_stay_closed():
+    from vatly.models import CreateOneOffProductRequest, UpdateSubscriptionPlanRequest
+
+    with pytest.raises(ValidationError):
+        UpdateSubscriptionPlanRequest(tax_behavior="gross")
+    with pytest.raises(ValidationError):
+        CreateOneOffProductRequest.model_validate(
+            {
+                "name": "x",
+                "basePrice": {"value": "1.00", "currency": "EUR"},
+                "productType": "gift_card",
+            }
+        )

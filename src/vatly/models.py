@@ -7,9 +7,9 @@ from collections.abc import Mapping, Sequence
 from datetime import date
 from typing import Annotated, Any, Literal
 
-from pydantic import AwareDatetime, ConfigDict, Field, RootModel
+from pydantic import AwareDatetime, ConfigDict, Discriminator, Field, RootModel, Tag
 
-from vatly._model import VatlyModel
+from vatly._model import VatlyModel, resource_tag
 
 
 class Model(RootModel[Any]):
@@ -98,7 +98,7 @@ class Link(VatlyModel):
         ),
     ]
     type: Annotated[
-        Literal["application/json", "text/html"],
+        Literal["application/json", "text/html"] | str,
         Field(
             description="Content type of the linked resource.\n- `application/json` for API resources\n- `text/html` for hosted pages\n",
             examples=["application/json"],
@@ -323,6 +323,13 @@ class Error(VatlyModel):
             examples=["The requested resource was not found."],
         ),
     ]
+    code: Annotated[
+        str | None,
+        Field(
+            description="Machine-readable error code, present on errors a client may want to\nhandle on its own. Treat unknown values as forward-compatible\nadditions. Values include:\n- `service_unavailable` (503): Vatly could not handle the request\n  just now. It is answered before the request is processed: nothing\n  was done, nothing is stored under its `Idempotency-Key`, and\n  retrying the same request with the same key after `Retry-After` is\n  safe.\n",
+            examples=["service_unavailable"],
+        ),
+    ] = None
     details: Annotated[
         Mapping[str, Any] | None,
         Field(
@@ -468,14 +475,15 @@ class Checkout(VatlyModel):
             "sv",
             "tr",
         ]
+        | str
         | None,
         Field(
             description="The language you asked the hosted checkout to be presented in, as sent on\ncreation. `null` means you did not specify one, and the checkout picks a\nlanguage from the shopper's browser.\n",
             examples=["de"],
         ),
-    ]
+    ] = None
     status: Annotated[
-        Literal["created", "paid", "canceled", "failed", "expired"],
+        Literal["created", "paid", "canceled", "failed", "expired"] | str,
         Field(
             description="Current status of the checkout:\n- `created` - Checkout is active and awaiting payment\n- `paid` - Payment successful, order created\n- `canceled` - Checkout was canceled by the customer\n- `failed` - Payment failed\n- `expired` - Checkout expired without completion\n",
             examples=["created"],
@@ -665,8 +673,11 @@ class PendingUpdates(VatlyModel):
     description: Annotated[str | None, Field(examples=["Now with more premium"])] = None
     base_price: Annotated[Money | None, Field(alias="basePrice")] = None
     product_type: Annotated[
-        Literal["saas", "ebook", "digital_download", "online_course", "audiobook"] | None,
+        Literal["saas", "ebook", "digital_download", "online_course", "audiobook"] | str | None,
         Field(alias="productType"),
+    ] = None
+    tax_behavior: Annotated[
+        Literal["exclusive", "inclusive"] | str | None, Field(alias="taxBehavior")
     ] = None
 
 
@@ -728,15 +739,15 @@ class OneOffProduct(VatlyModel):
         ),
     ]
     tax_behavior: Annotated[
-        Literal["exclusive", "inclusive"],
+        Literal["exclusive", "inclusive"] | str,
         Field(
             alias="taxBehavior",
-            description="Whether `basePrice` is tax-exclusive (B2B convention; tax added on top at checkout)\nor tax-inclusive (B2C convention; price already includes tax).\nImmutable after product creation. A checkout may not mix products with different\n`taxBehavior` values; doing so returns `422 Unprocessable Entity`.\n",
+            description="Whether `basePrice` is tax-exclusive (B2B convention; tax added on top at checkout)\nor tax-inclusive (B2C convention; price already includes tax).\nChangeable through an update until the product is first sold (an order for it is\npaid), fixed after that. A checkout may not mix products with different\n`taxBehavior` values; doing so returns `422 Unprocessable Entity`.\n",
             examples=["exclusive"],
         ),
     ]
     product_type: Annotated[
-        str,
+        Literal["saas", "ebook", "digital_download", "online_course", "audiobook"] | str,
         Field(
             alias="productType",
             description="What kind of product this is:\n- `saas` — software supplied as a service (hosted, licensed or otherwise\n  delivered online)\n- `ebook` — an electronic publication supplied as a download or stream\n- `digital_download` — files the customer keeps that aren't a book or\n  software, such as photos, fonts, templates or music\n- `online_course` — recorded lessons the customer follows at their own pace\n- `audiobook` — a book to listen to, streamed or downloaded\n\nSet when the product is created. Subscription plans accept `saas` only;\ne-books, digital downloads, online courses and audiobooks are one-time\npurchases, so sell them as one-off products.\n",
@@ -744,7 +755,7 @@ class OneOffProduct(VatlyModel):
         ),
     ]
     status: Annotated[
-        Literal["active", "pending", "rejected"],
+        Literal["active", "pending", "rejected"] | str,
         Field(
             description="Current status of the product:\n- `active` - Product is active and can be purchased\n- `pending` - Product is awaiting approval\n- `rejected` - Product has been rejected\n",
             examples=["active"],
@@ -767,7 +778,7 @@ class OneOffProduct(VatlyModel):
         ),
     ] = None
     update_status: Annotated[
-        Literal["pending", "reviewing"] | None,
+        Literal["pending", "reviewing"] | str | None,
         Field(
             alias="updateStatus",
             description="Lifecycle of a pending update, or `null` when there is none:\n- `pending` - An update was submitted and is awaiting review\n- `reviewing` - The update is being reviewed\n",
@@ -825,7 +836,7 @@ class CreateOneOffProductRequest(VatlyModel):
         Literal["exclusive", "inclusive"] | None,
         Field(
             alias="taxBehavior",
-            description="Whether `basePrice` is tax-exclusive (B2B convention) or tax-inclusive\n(B2C convention). Optional; defaults to `exclusive`. Immutable after\nproduct creation.\n",
+            description="Whether `basePrice` is tax-exclusive (B2B convention) or tax-inclusive\n(B2C convention). Optional; defaults to `exclusive`. Changeable\nthrough an update until the product is first sold.\n",
             examples=["exclusive"],
         ),
     ] = "exclusive"
@@ -846,9 +857,12 @@ class PendingUpdates1(VatlyModel):
     name: Annotated[str | None, Field(examples=["Pro Yearly"])] = None
     description: Annotated[str | None, Field(examples=["Billed yearly"])] = None
     base_price: Annotated[Money | None, Field(alias="basePrice")] = None
-    interval: Literal["day", "week", "month", "year"] | None = None
+    interval: Literal["day", "week", "month", "year"] | str | None = None
     interval_count: Annotated[int | None, Field(alias="intervalCount", ge=1)] = None
     product_type: Annotated[Literal["saas"] | None, Field(alias="productType")] = None
+    tax_behavior: Annotated[
+        Literal["exclusive", "inclusive"] | str | None, Field(alias="taxBehavior")
+    ] = None
 
 
 class Links3(VatlyModel):
@@ -905,15 +919,15 @@ class SubscriptionPlan(VatlyModel):
         ),
     ]
     tax_behavior: Annotated[
-        Literal["exclusive", "inclusive"],
+        Literal["exclusive", "inclusive"] | str,
         Field(
             alias="taxBehavior",
-            description="Whether `basePrice` is tax-exclusive (B2B convention) or tax-inclusive (B2C convention).\nImmutable after plan creation — create a new plan for the other mode. A checkout may not\nmix products with different `taxBehavior` values; doing so returns\n`422 Unprocessable Entity`.\n",
+            description="Whether `basePrice` is tax-exclusive (B2B convention) or tax-inclusive (B2C convention).\nChangeable through an update until the plan is first sold (a subscription is started\non it), fixed after that — then create a new plan for the other mode. A checkout may not\nmix products with different `taxBehavior` values; doing so returns\n`422 Unprocessable Entity`.\n",
             examples=["exclusive"],
         ),
     ]
     interval: Annotated[
-        Literal["day", "week", "month", "year"],
+        Literal["day", "week", "month", "year"] | str,
         Field(
             description="Billing interval unit:\n- `day` - Daily billing\n- `week` - Weekly billing\n- `month` - Monthly billing\n- `year` - Yearly billing\n\nNew plans and interval changes accept only `month` or `year` with\n`intervalCount: 1`. `day` and `week` appear only on plans created\nbefore that restriction.\n",
             examples=["month"],
@@ -937,7 +951,7 @@ class SubscriptionPlan(VatlyModel):
         ),
     ]
     status: Annotated[
-        Literal["active", "pending", "rejected"],
+        Literal["active", "pending", "rejected"] | str,
         Field(
             description="Current status of the plan:\n- `active` - Plan is active and can be subscribed to\n- `pending` - Plan is awaiting approval\n- `rejected` - Plan has been rejected\n",
             examples=["active"],
@@ -960,7 +974,7 @@ class SubscriptionPlan(VatlyModel):
         ),
     ] = None
     update_status: Annotated[
-        Literal["pending", "reviewing"] | None,
+        Literal["pending", "reviewing"] | str | None,
         Field(
             alias="updateStatus",
             description="Lifecycle of a pending update, or `null` when there is none:\n- `pending` - An update was submitted and is awaiting review\n- `reviewing` - The update is being reviewed\n",
@@ -1019,7 +1033,7 @@ class CreateSubscriptionPlanRequest(VatlyModel):
         Literal["exclusive", "inclusive"] | None,
         Field(
             alias="taxBehavior",
-            description="Whether `basePrice` is tax-exclusive (B2B convention) or tax-inclusive\n(B2C convention). Optional; defaults to `exclusive`. Immutable after\nplan creation — create a new plan for the other mode.\n",
+            description="Whether `basePrice` is tax-exclusive (B2B convention) or tax-inclusive\n(B2C convention). Optional; defaults to `exclusive`. Changeable\nthrough an update until the plan is first sold.\n",
             examples=["exclusive"],
         ),
     ] = "exclusive"
@@ -1094,7 +1108,7 @@ class RelatedResources(VatlyModel):
 
 class InvoiceUpdateLink(VatlyModel):
     """
-    A signed URL for the customer to update invoice details (billing address, VAT number, company name)
+    A signed URL to the invoice page, where the name, company name, street, city, region and invoice note can be corrected
     """
 
     model_config = ConfigDict(
@@ -1104,9 +1118,9 @@ class InvoiceUpdateLink(VatlyModel):
     href: Annotated[
         str,
         Field(
-            description="Signed URL to the address update page.\nValid for a limited time (typically 24 hours).\n",
+            description="Signed URL to the invoice page with editing enabled.\nValid for 72 hours.\n",
             examples=[
-                "https://vatly.com/invoices/order_Hn5xWqVfKm8RjTgYbUcP/edit?signature=abc123..."
+                "https://billing.vatly.com/invoices/order_Hn5xWqVfKm8RjTgYbUcP?editable=1&expires=1767225600&grant=merchant&signature=3f6c0b9e..."
             ],
         ),
     ]
@@ -1333,7 +1347,7 @@ class ScheduledUpdate(VatlyModel):
     ]
     quantity: Annotated[int, Field(description="Scheduled quantity", examples=[1], ge=1)]
     interval: Annotated[
-        Literal["day", "week", "month", "year"],
+        Literal["day", "week", "month", "year"] | str,
         Field(description="Scheduled billing interval unit", examples=["month"]),
     ]
     interval_count: Annotated[
@@ -1531,7 +1545,7 @@ class Mandate(VatlyModel):
         populate_by_name=True,
     )
     method: Annotated[
-        Literal["card", "sepa_debit", "paypal", "bacs_debit"],
+        Literal["card", "sepa_debit", "paypal", "bacs_debit"] | str,
         Field(
             description="Normalized payment method category, provider-agnostic:\n- `card` — credit/debit card (incl. Apple Pay, Google Pay wallets)\n- `sepa_debit` — SEPA Direct Debit (incl. iDEAL, Bancontact, KBC and\n  other rail aliases that settle into a directdebit mandate)\n- `paypal` — PayPal billing agreement\n- `bacs_debit` — UK Bacs Direct Debit\n",
             examples=["card"],
@@ -1721,6 +1735,14 @@ class UpdateOneOffProductRequest(VatlyModel):
             examples=["saas"],
         ),
     ] = None
+    tax_behavior: Annotated[
+        Literal["exclusive", "inclusive"] | None,
+        Field(
+            alias="taxBehavior",
+            description="New tax behavior: `exclusive` (B2B convention) or `inclusive` (B2C\nconvention). Changeable only while the product has never been sold\n(no order for it was ever paid); after that a\ndifferent value returns `409`. Create a new product for the other mode.\n",
+            examples=["inclusive"],
+        ),
+    ] = None
 
 
 class UpdateSubscriptionPlanRequest(VatlyModel):
@@ -1732,8 +1754,8 @@ class UpdateSubscriptionPlanRequest(VatlyModel):
     update enters review (`updateStatus: pending`) before it takes effect (in test
     mode it is approved automatically).
 
-    The interval cannot be changed once the plan has ever been used by a
-    subscription, active or not. The price stays changeable.
+    The interval and the tax behavior cannot be changed once the plan has ever
+    been used by a subscription, active or not. The price stays changeable.
 
     """
 
@@ -1774,6 +1796,14 @@ class UpdateSubscriptionPlanRequest(VatlyModel):
             alias="intervalCount",
             description="Must be `1`. Required when `interval` is provided.",
             examples=[1],
+        ),
+    ] = None
+    tax_behavior: Annotated[
+        Literal["exclusive", "inclusive"] | None,
+        Field(
+            alias="taxBehavior",
+            description="New tax behavior: `exclusive` (B2B convention) or `inclusive` (B2C\nconvention). Changeable only while the plan has never been sold\n(no subscription was ever started on it); after that a\ndifferent value returns `409`. Create a new plan for the other mode.\n",
+            examples=["inclusive"],
         ),
     ] = None
 
@@ -2390,6 +2420,7 @@ class OrderLine(VatlyModel):
             "billing_details_verification",
             "auth_request_product",
         ]
+        | str
         | None,
         Field(
             alias="productType",
@@ -2454,6 +2485,38 @@ class RefundLine(VatlyModel):
         Sequence[TaxSummaryItem],
         Field(description="Tax breakdown by rate being refunded"),
     ]
+    original_order_line_id: Annotated[
+        str | None,
+        Field(
+            alias="originalOrderLineId",
+            description="ID of the line on the original order (`originalOrderId`) that this\nrefund line reverses: the `id` of that `orderline`, and the `itemId`\na partial refund was requested for. Set on every refund line, including\nthose created before this field existed. A refund line on a partial\nrefund carries quantity 1 and an amount, not a number of refunded units.\n",
+            examples=["order_item_Jk4pQrSvWm8NjLhYbUcP"],
+        ),
+    ] = None
+    product_type: Annotated[
+        Literal[
+            "one_off_product",
+            "subscription_plan",
+            "subscription",
+            "billing_details_verification",
+            "auth_request_product",
+        ]
+        | str
+        | None,
+        Field(
+            alias="productType",
+            description="The `productType` of the original order line.",
+            examples=["one_off_product"],
+        ),
+    ] = None
+    product_id: Annotated[
+        str | None,
+        Field(
+            alias="productId",
+            description="The `productId` of the original order line. Null when that line has no product.",
+            examples=["one_off_product_Hn5xWqVfKm8RjTgYbUcP"],
+        ),
+    ] = None
 
 
 class CreateRefundRequest(VatlyModel):
@@ -2543,7 +2606,8 @@ class Chargeback(VatlyModel):
             "evidence_submitted",
             "won",
             "lost",
-        ],
+        ]
+        | str,
         Field(
             description="Current status of the chargeback dispute:\n- `pending` - Dispute received, awaiting action\n- `requires_amount_review` - Provider amount exceeds the original order; financial completion is quarantined pending review\n- `accepted` - Merchant accepted the dispute\n- `rejected` - Dispute rejected\n- `evidence_submitted` - Evidence submitted, awaiting decision\n- `won` - Dispute resolved in the merchant's favor\n- `lost` - Dispute resolved in the customer's favor\n",
             examples=["pending"],
@@ -2733,7 +2797,7 @@ class Subscription(VatlyModel):
         Field(description="Number of subscription units (e.g., seats)", examples=[1], ge=1),
     ]
     interval: Annotated[
-        Literal["day", "week", "month", "year"],
+        Literal["day", "week", "month", "year"] | str,
         Field(description="Billing interval unit", examples=["month"]),
     ]
     interval_count: Annotated[
@@ -2746,20 +2810,20 @@ class Subscription(VatlyModel):
         ),
     ]
     status: Annotated[
-        Literal["active", "created", "trial", "on_grace_period", "paused", "canceled"],
+        Literal["active", "created", "trial", "on_grace_period", "paused", "canceled"] | str,
         Field(
             description="Current status of the subscription:\n- `active` - Subscription is active and will renew\n- `created` - Subscription has been created but not yet started\n- `trial` - Subscription is in trial period\n- `on_grace_period` - Subscription is canceled but still active until period ends\n- `paused` - Subscription is temporarily paused\n- `canceled` - Subscription has been canceled\n",
             examples=["active"],
         ),
     ]
     cancellation_reason: Annotated[
-        Literal["payment_failure", "merchant_request", "customer_request"] | None,
+        Literal["payment_failure", "merchant_request", "customer_request"] | str | None,
         Field(
             alias="cancellationReason",
             description="Why the subscription was canceled. Null unless a cancellation has been\nrequested. Public values are intentionally decoupled from internal domain\nreason names:\n- `payment_failure` - Payment recovery was exhausted after failed renewals\n- `merchant_request` - The merchant explicitly canceled the subscription\n- `customer_request` - The customer canceled from the self-service portal\n",
             examples=[None],
         ),
-    ]
+    ] = None
     mandate: Annotated[
         Mandate | None,
         Field(
@@ -2877,20 +2941,20 @@ class Order(VatlyModel):
         ),
     ]
     status: Annotated[
-        Literal["created", "pending", "paid", "canceled", "expired"],
+        Literal["created", "pending", "paid", "canceled", "expired"] | str,
         Field(
             description="Current status of the order:\n- `created` - Order has just been created\n- `pending` - Payment is being processed\n- `paid` - Payment successful\n- `canceled` - Order has been canceled\n- `expired` - Order has expired\n",
             examples=["paid"],
         ),
     ]
     cancellation_reason: Annotated[
-        Literal["payment_failure"] | None,
+        Literal["payment_failure"] | str | None,
         Field(
             alias="cancellationReason",
             description="Why the order was canceled. Null unless the status is `canceled`, and null\nfor orders canceled before this field existed.\n- `payment_failure` - Payment recovery for this unpaid order was exhausted\n",
             examples=[None],
         ),
-    ]
+    ] = None
     invoice_number: Annotated[
         str | None,
         Field(
@@ -2989,7 +3053,7 @@ class Refund(VatlyModel):
         ),
     ]
     status: Annotated[
-        Literal["pending", "queued", "processing", "refunded", "failed", "canceled"],
+        Literal["pending", "queued", "processing", "refunded", "failed", "canceled"] | str,
         Field(
             description="Current status of the refund:\n- `pending` - Refund is ready to be sent to the bank\n- `queued` - Refund is queued due to a lack of balance\n- `processing` - Refund is being processed (cancellation no longer possible)\n- `refunded` - Refund has been processed successfully\n- `failed` - Refund has failed after processing\n- `canceled` - Refund was canceled\n",
             examples=["refunded"],
@@ -3073,7 +3137,8 @@ class WebhookEvent(VatlyModel):
             "subscription_plan.update_rejected",
             "subscription_plan.archived",
             "subscription_plan.unarchived",
-        ],
+        ]
+        | str,
         Field(
             alias="eventName",
             description="Name of the event that triggered this webhook:\n- `order.paid` - Order payment was successful\n- `order.canceled` - Order was canceled\n- `order.chargeback_received` - Chargeback was received for an order\n- `order.chargeback_reversed` - Chargeback was reversed\n- `order.payment_failed` - A payment failed and the order entered payment recovery (dunning); sent once per failed order\n- `refund.completed` - Refund was processed successfully\n- `refund.failed` - Refund processing failed\n- `refund.canceled` - Refund was canceled\n- `subscription.started` - Subscription was started\n- `subscription.canceled_immediately` - Subscription was canceled immediately\n- `subscription.canceled_for_nonpayment` - Subscription was canceled because payment recovery was exhausted\n- `subscription.canceled_with_grace_period` - Subscription was canceled with a grace period\n- `subscription.cancellation_grace_period_completed` - Subscription grace period ended\n- `subscription.resumed` - A canceled subscription was resumed during its grace period\n- `subscription.billing_updated` - A subscription's billing details changed; in practice today the mandate (payment method on file), e.g. to refresh the masked payment method identifier shown to the customer\n- `subscription.updated` - A subscription changed: on an immediate change, when a scheduled change takes effect at renewal, or when a renewal payment is confirmed; see `reason`\n- `subscription.update_scheduled` - A plan/price/quantity change was scheduled for the next billing cycle; the target values are in `object.scheduledUpdate`\n- `checkout.paid` - Checkout was paid successfully\n- `checkout.failed` - Checkout payment failed\n- `checkout.canceled` - Checkout was canceled\n- `checkout.expired` - Checkout session expired\n\n`webhook.setup` is intentionally absent: the verification handshake is not\npersisted and so never appears on this resource (see `WebhookDelivery`).\n\nThis list is kept in sync with the webhook transformer registry by\n`php artisan openapi:audit-webhook-drift`.\n",
@@ -3104,10 +3169,27 @@ class WebhookEvent(VatlyModel):
         ),
     ]
     object: Annotated[
-        Order | Chargeback | Refund | Subscription | Checkout | OneOffProduct | SubscriptionPlan,
+        Annotated[Order, Tag("order")]
+        | Annotated[Chargeback, Tag("chargeback")]
+        | Annotated[Refund, Tag("refund")]
+        | Annotated[Subscription, Tag("subscription")]
+        | Annotated[Checkout, Tag("checkout")]
+        | Annotated[OneOffProduct, Tag("one_off_product")]
+        | Annotated[SubscriptionPlan, Tag("subscription_plan")]
+        | Annotated[Mapping[str, Any], Tag("")],
+        Discriminator(
+            resource_tag(
+                "order",
+                "chargeback",
+                "refund",
+                "subscription",
+                "checkout",
+                "one_off_product",
+                "subscription_plan",
+            )
+        ),
         Field(
-            description="The full resource payload at the time of the event, serialized identically\nto the corresponding REST resource. The concrete shape is selected by the\npayload's own `resource` field (the discriminator):\n  - `order.paid`, `order.canceled`, `order.payment_failed` → Order\n  - `order.chargeback_received`, `order.chargeback_reversed` → Chargeback\n  - `refund.*` → Refund\n  - `subscription.*` → Subscription\n  - `checkout.*` → Checkout\n  - `one_off_product.*` → OneOffProduct\n  - `subscription_plan.*` → SubscriptionPlan\n\nNote `object.resource` may differ from `entityType`: chargeback events carry\n`entityType: order` (the order the chargeback belongs to) but a Chargeback object.\n",
-            discriminator="resource",
+            description="The full resource payload at the time of the event, serialized identically\nto the corresponding REST resource. The concrete shape is selected by the\npayload's own `resource` field (the discriminator):\n  - `order.paid`, `order.canceled`, `order.payment_failed` → Order\n  - `order.chargeback_received`, `order.chargeback_reversed` → Chargeback\n  - `refund.*` → Refund\n  - `subscription.*` → Subscription\n  - `checkout.*` → Checkout\n  - `one_off_product.*` → OneOffProduct\n  - `subscription_plan.*` → SubscriptionPlan\n\nNote `object.resource` may differ from `entityType`: chargeback events carry\n`entityType: order` (the order the chargeback belongs to) but a Chargeback object.\n"
         ),
     ]
     created_at: Annotated[
