@@ -22,6 +22,9 @@ class VatlyError(Exception):
         self.retry_after = retry_after
         self.details: dict[str, Any] = body.get("details", {}) if isinstance(body, dict) else {}
         self.errors: dict[str, list[str]] = body.get("errors", {}) if isinstance(body, dict) else {}
+        code = body.get("code") if isinstance(body, dict) else None
+        # Machine-readable code, such as "service_unavailable"; new values may appear.
+        self.code: str | None = code if isinstance(code, str) else None
 
 
 class VatlyAuthError(VatlyError):
@@ -52,6 +55,10 @@ class VatlyApiError(VatlyError):
     pass
 
 
+class VatlyServiceUnavailableError(VatlyApiError):
+    """503: Vatly is temporarily unavailable; `retry_after` says when to try again."""
+
+
 class VatlyConnectionError(VatlyError):
     pass
 
@@ -74,6 +81,7 @@ def error_from_response(
         409: VatlyConflictError,
         422: VatlyValidationError,
         429: VatlyRateLimitError,
+        503: VatlyServiceUnavailableError,
     }.get(status, VatlyApiError)
     message = body.get("message") if isinstance(body, dict) else None
     return cls(

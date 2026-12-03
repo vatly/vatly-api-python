@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Sync `openapi.yaml` with the production specification (refund line products, `503`, error `code`).
+- `RefundLine` gains optional `original_order_line_id` (the refunded order line's `id`,
+  the same value as `itemId` when creating a refund), `product_type` and `product_id`,
+  on refund resources and in `refund.*` webhooks, so a partial refund can be matched
+  to its product. Existing refunds return them too.
+- Response enums are open: a value the API adds later, such as a new order status,
+  parses as a plain `str` instead of failing the response. Their types widen from
+  `Literal[...]` to `Literal[...] | str`; known values are unchanged. Request enums
+  stay closed, and `construct_event()` still accepts only known event names.
+- `webhook_events.get()` returns an event of an unknown type too: its `event_name` is
+  a plain string, and an `object` with a resource this SDK has no model for is a mapping.
+- New `VatlyServiceUnavailableError` (a `VatlyApiError`) for `503` responses, and a
+  `code` attribute on every `VatlyError` with Vatly's machine-readable error code.
+  A `503` with `code: service_unavailable` is answered before processing, so it is
+  now retried for unkeyed mutations too, honoring `Retry-After`.
+- `UpdateOneOffProductRequest` and `UpdateSubscriptionPlanRequest` accept `tax_behavior`,
+  changeable until the product or plan is first sold.
 - Sync `openapi.yaml` with the production specification: `DELETE /subscriptions/{subscriptionId}` documents a repeated cancel as a `204` no-op, and its `422` as a validation error. The generated models are unchanged.
 
 ## 0.1.0a5 — 2026-11-30
