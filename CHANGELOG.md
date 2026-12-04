@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.0a6 — 2026-12-04
+
 - Sync `openapi.yaml` with the production specification (refund line products, `503`, error `code`).
 - `RefundLine` gains optional `original_order_line_id` (the refunded order line's `id`,
   the same value as `itemId` when creating a refund), `product_type` and `product_id`,
