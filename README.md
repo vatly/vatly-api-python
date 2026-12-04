@@ -90,7 +90,7 @@ uses, so Vatly sees the whole chain:
 
 ```python
 client.add_version_string("vatly/vatly-fluent-python/0.1.0a4")
-# User-Agent: vatly/vatly-api-python/0.1.0a5 Python/3.12.8 httpx/0.28.1 vatly/vatly-fluent-python/0.1.0a4
+# User-Agent: vatly/vatly-api-python/0.1.0a6 Python/3.12.8 httpx/0.28.1 vatly/vatly-fluent-python/0.1.0a4
 ```
 
 Use your PyPI package name and its version constant. Whitespace in a token becomes `-`,
